@@ -1,0 +1,6 @@
+{
+  "name": "aiSCAN — Sports Card Collection Manager",
+  "description": "Continuous smartphone sports trading card scanning, Gemini Vision identification, duplicate detection, automatic physical sorting, storage tracking, and collection valuation over local Wi-Fi.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

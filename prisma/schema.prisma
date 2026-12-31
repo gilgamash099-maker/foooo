@@ -1,0 +1,199 @@
+// aiSCAN — Collection Management Prisma Schema (SQLite)
+// Note: Mirrors the live runtime SQLite schema in server/db.ts (powered by Node.js node:sqlite)
+// Strictly scoped to personal sports card collection management (no marketplace/selling tables).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model StorageBox {
+  id          String   @id @default(cuid())
+  boxCode     String   @unique @map("box_code")
+  boxName     String   @map("box_name")
+  sport       String   @default("Mixed")
+  category    String   @default("General")
+  rowCount    Int      @default(4) @map("row_count")
+  slotsPerRow Int      @default(200) @map("slots_per_row")
+  description String   @default("")
+  location    String   @default("")
+  createdAt   DateTime @default(now()) @map("created_at")
+  cards       Card[]
+
+  @@index([sport])
+  @@map("storage_boxes")
+}
+
+model Card {
+  id                   String        @id
+  player               String        @default("Unknown Player")
+  team                 String        @default("")
+  sport                String        @default("Other")
+  league               String        @default("")
+  year                 Int?
+  manufacturer         String        @default("")
+  setName              String        @default("") @map("set_name")
+  cardNumber           String        @default("") @map("card_number")
+  parallel             String        @default("")
+  rookie               Boolean       @default(false)
+  insertCard           Boolean       @default(false) @map("insert_card")
+  refractor            Boolean       @default(false)
+  autograph            Boolean       @default(false)
+  patch                Boolean       @default(false)
+  memorabilia          Boolean       @default(false)
+  serialNumber         String        @default("") @map("serial_number")
+  cardType             String        @default("Base") @map("card_type")
+  condition            String        @default("Raw")
+  gradingCompany       String        @default("Raw") @map("grading_company")
+  grade                String        @default("")
+  cornerNotes          String        @default("") @map("corner_notes")
+  edgeNotes            String        @default("") @map("edge_notes")
+  surfaceNotes         String        @default("") @map("surface_notes")
+  centeringNotes       String        @default("") @map("centering_notes")
+  damageNotes          String        @default("") @map("damage_notes")
+  quantity             Int           @default(1)
+  purchaseCost         Float         @default(0) @map("purchase_cost")
+  estimatedValue       Float?        @map("estimated_value")
+  conservativeValue    Float?        @map("conservative_value")
+  valueConfidence      String        @default("unavailable") @map("value_confidence")
+  identificationStatus String        @default("pending_review") @map("identification_status")
+  overallConfidence    Float         @default(0) @map("overall_confidence")
+  fieldConfidenceJson  String        @default("{}") @map("field_confidence_json")
+  uncertainFieldsJson  String        @default("[]") @map("uncertain_fields_json")
+  evidenceNotes        String        @default("") @map("evidence_notes")
+  storageBoxId         String?       @map("storage_box_id")
+  storageRow           String        @default("") @map("storage_row")
+  storageSlot          String        @default("") @map("storage_slot")
+  notes                String        @default("")
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+  storageBox           StorageBox?   @relation(fields: [storageBoxId], references: [id], onDelete: SetNull)
+  scanImages           ScanImage[]
+  priceRecords         PriceRecord[]
+  auditLogs            AuditLog[]
+  scans                Scan[]
+
+  @@index([sport])
+  @@index([player])
+  @@index([team])
+  @@index([year])
+  @@index([identificationStatus])
+  @@index([storageBoxId])
+  @@map("cards")
+}
+
+model Scan {
+  id               String      @id
+  deviceId         String?     @map("device_id")
+  scanStatus       String      @default("queued") @map("scan_status")
+  captureMode      String      @default("manual") @map("capture_mode")
+  frontImagePath   String      @default("") @map("front_image_path")
+  backImagePath    String      @default("") @map("back_image_path")
+  imageFingerprint String      @default("") @map("image_fingerprint")
+  cardId           String?     @map("card_id")
+  aiRawJson        String      @default("") @map("ai_raw_json")
+  errorMessage     String      @default("") @map("error_message")
+  attempts         Int         @default(0)
+  createdAt        DateTime    @default(now()) @map("created_at")
+  processedAt      DateTime?   @map("processed_at")
+  device           Device?     @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  card             Card?       @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  images           ScanImage[]
+
+  @@index([scanStatus])
+  @@index([imageFingerprint])
+  @@map("scans")
+}
+
+model ScanImage {
+  id               String   @id
+  scanId           String?  @map("scan_id")
+  cardId           String?  @map("card_id")
+  imageType        String   @default("front") @map("image_type")
+  originalPath     String   @map("original_path")
+  processedPath    String   @default("") @map("processed_path")
+  imageFingerprint String   @default("") @map("image_fingerprint")
+  mimeType         String   @default("image/jpeg") @map("mime_type")
+  fileSize         Int      @default(0) @map("file_size")
+  createdAt        DateTime @default(now()) @map("created_at")
+  scan             Scan?    @relation(fields: [scanId], references: [id], onDelete: SetNull)
+  card             Card?    @relation(fields: [cardId], references: [id], onDelete: SetNull)
+
+  @@index([cardId])
+  @@index([imageFingerprint])
+  @@map("scan_images")
+}
+
+model PriceRecord {
+  id              String   @id
+  cardId          String   @map("card_id")
+  source          String
+  recordType      String   @default("sold") @map("record_type")
+  salePrice       Float    @map("sale_price")
+  shippingPrice   Float    @default(0) @map("shipping_price")
+  condition       String   @default("Raw")
+  grade           String   @default("")
+  saleDate        String   @default("") @map("sale_date")
+  observedAt      DateTime @default(now()) @map("observed_at")
+  matchConfidence String   @default("moderate") @map("match_confidence")
+  sourceUrl       String   @default("") @map("source_url")
+  notes           String   @default("")
+  card            Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@index([cardId])
+  @@index([recordType])
+  @@map("price_records")
+}
+
+model Device {
+  id              String   @id
+  deviceName      String   @map("device_name")
+  deviceTokenHash String   @unique @map("device_token_hash")
+  userAgent       String   @default("") @map("user_agent")
+  authorized      Boolean  @default(true)
+  isOnline        Boolean  @default(false) @map("is_online")
+  lastConnected   DateTime @default(now()) @map("last_connected")
+  createdAt       DateTime @default(now()) @map("created_at")
+  scans           Scan[]
+
+  @@map("devices")
+}
+
+model CollectionExport {
+  id           String   @id
+  filename     String
+  exportFormat String   @default("csv") @map("export_format")
+  cardCount    Int      @default(0) @map("card_count")
+  exportStatus String   @default("completed") @map("export_status")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("collection_exports")
+}
+
+model AuditLog {
+  id            String   @id
+  cardId        String?  @map("card_id")
+  action        String
+  previousValue String   @default("") @map("previous_value")
+  newValue      String   @default("") @map("new_value")
+  createdAt     DateTime @default(now()) @map("created_at")
+  card          Card?    @relation(fields: [cardId], references: [id], onDelete: SetNull)
+
+  @@index([cardId])
+  @@map("audit_logs")
+}
+
+model ValueSnapshot {
+  id                  String   @id
+  totalCards          Int      @map("total_cards")
+  totalQuantity       Int      @map("total_quantity")
+  totalEstimatedValue Float    @map("total_estimated_value")
+  totalPurchaseCost   Float    @map("total_purchase_cost")
+  recordedAt          DateTime @default(now()) @map("recorded_at")
+
+  @@map("value_snapshots")
+}

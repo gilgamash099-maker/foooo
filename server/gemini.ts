@@ -160,22 +160,27 @@ export async function identifySportsCardWithGemini(images: Array<{
   contentBlocks.push({
     type: 'text',
     text:
-      'Analyze the sports trading card image(s) above and return strictly validated JSON matching the schema. ' +
-      'Cite the exact printed text, copyright line, card number, and logos visible in evidenceNotes.',
+      'Carefully inspect the sports trading card image(s) above with special focus on: ' +
+      '(1) exact parallel/refractor name, foil texture, border color, or patterned finish, ' +
+      '(2) insert or subset logo/title (do NOT call an insert "Base"), and ' +
+      '(3) stamped serial numbers (e.g. 07/25, 199/299) anywhere on borders, corners, or back. ' +
+      'Return strictly validated JSON matching the schema and cite exact visible text/features in evidenceNotes.',
   });
 
   const interaction = await ai.interactions.create({
     model: 'gemini-helium',
     system_instruction:
-      'You are an expert sports trading card cataloger and authenticator. ' +
+      'You are a master sports trading card grader, parallel specialist, and authenticator. ' +
       'Strict accuracy rules: ' +
       '1) NEVER fabricate missing information; leave unreadable fields empty or null and list them in uncertainFields. ' +
-      '2) NEVER identify a parallel name based solely on color or lighting glare. Only specify a parallel if supported by printed text (e.g., "Prizm", "Refractor", "Mojo"), serial stamp, or unmistakable card design. ' +
-      '3) NEVER claim autograph=true or populate serialNumber without clear visual evidence directly on the card. ' +
-      '4) Always distinguish raw cards from graded slabs (PSA, BGS, SGC, CGC). ' +
-      '5) If only the front image is provided, note cardNumber or year in uncertainFields when not clearly printed on the front.',
+      '2) PARALLELS: Actively inspect border finish, foil texture, holo/prism pattern, starburst/wave/mojo/cracked-ice/shimmer effects, and printed keywords ("PRIZM", "REFRACTOR", "CHROME", "OPTIC", "HOLO", "XFRACTOR", "HYPER", "VELOCITY", "MOSAIC"). Distinguish true parallels from plain white camera glare or lighting reflections. When a parallel is clearly supported by pattern, foil, border, or text, name it accurately; when plain unpatterned glossy/paper stock, leave parallel empty (Base). ' +
+      '3) INSERTS: Carefully check for subset titles/logos (e.g., Downtown, Kaboom, Stained Glass, Rated Rookie, All-Stars, Color Blast, Sunday, Franchise) and set insertCard=true with the exact subset name in setName or parallel notes. ' +
+      '4) SERIAL NUMBERS: Scan all four corners, edges, bottom foil strip, and card back closely for foil-stamped numbering like "XX/YY" or "1 of 1". Populate serialNumber ONLY if clearly legible; otherwise leave empty. ' +
+      '5) NEVER claim autograph=true without a visible signature AND guarantee text/sticker evidence. ' +
+      '6) Always distinguish raw cards from graded slabs (PSA, BGS, SGC, CGC, CSG). ' +
+      '7) Note cardNumber, year, parallel, or serialNumber in uncertainFields when cropped, glare-obscured, or only the front is provided.',
     input: contentBlocks,
-    generation_config: { thinking_level: 'medium' },
+    generation_config: { thinking_level: 'high' },
     response_format: {
       type: 'text',
       mime_type: 'application/json',

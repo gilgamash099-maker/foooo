@@ -1,7 +1,8 @@
 import {
+  ArrowRight,
   Camera,
-  CameraOff,
   CheckCircle2,
+  Image as ImageIcon,
   Pause,
   Play,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
   Zap,
   ZapOff,
 } from 'lucide-react';
@@ -26,7 +28,14 @@ import {
   type CaptureFramingMode,
   type DetectedCardBounds,
 } from '../lib/imageUtils';
-import type { NavTab } from '../types';
+import type { CardRecord, NavTab } from '../types';
+
+export interface ScannerToastEvent {
+  nonce: number;
+  kind: 'identified' | 'failed';
+  card?: CardRecord;
+  message?: string;
+}
 
 interface LocalUploadItem {
   localId: string;
@@ -49,6 +58,7 @@ interface ScannerViewProps {
   pendingPairCode: string | null;
   onClearPairCode: () => void;
   socketConnected: boolean;
+  lastToast: ScannerToastEvent | null;
   onEmitScannerStatus: (status: {
     active: boolean;
     paused: boolean;
@@ -86,6 +96,7 @@ export function ScannerView({
   pendingPairCode,
   onClearPairCode,
   socketConnected,
+  lastToast,
   onEmitScannerStatus,
 }: ScannerViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -121,6 +132,16 @@ export function ScannerView({
   } | null>(null);
   const [flashActive, setFlashActive] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
+  const [visibleToast, setVisibleToast] = useState<ScannerToastEvent | null>(null);
+
+  useEffect(() => {
+    if (!lastToast) return;
+    setVisibleToast(lastToast);
+    const timer = window.setTimeout(() => {
+      setVisibleToast((cur) => (cur?.nonce === lastToast.nonce ? null : cur));
+    }, 3800);
+    return () => window.clearTimeout(timer);
+  }, [lastToast]);
 
   // Inline smartphone pairing form (triggered by QR URL ?pair=CODE)
   const [pairCodeInput, setPairCodeInput] = useState(pendingPairCode || '');
@@ -258,6 +279,15 @@ export function ScannerView({
     },
     [selectedDeviceId, stopCamera]
   );
+
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+        void videoRef.current.play().catch(() => {});
+      }
+    }
+  }, [cameraActive]);
 
   const toggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -499,66 +529,29 @@ export function ScannerView({
     }
   };
 
-  const quadPointsStr = detectedBounds
-    ? detectedBounds.corners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ')
-    : '';
-
-  const overlayStrokeColor = !detectedBounds?.found
-    ? '#60A5FA'
-    : stabilityPct >= 50
-      ? '#34D399'
+  const bracketColor = !detectedBounds?.found
+    ? 'border-white/75'
+    : stabilityPct >= 40
+      ? 'border-emerald-400'
       : detectedBounds.sharpness < 18
-        ? '#FBBF24'
-        : '#3B82F6';
+        ? 'border-amber-400'
+        : 'border-blue-400';
+
+  const queuedCount = uploads.filter((u) => u.status === 'queued').length;
+  const failedCount = uploads.filter((u) => u.status === 'failed').length;
+
+  const shortStatus = paused
+    ? 'Auto-scan paused'
+    : stabilityPct > 0
+      ? 'Hold steady…'
+      : !detectedBounds?.found
+        ? 'Place card inside frame'
+        : detectedBounds.sharpness < 18
+          ? 'Hold still to focus'
+          : scanStatusLabel;
 
   return (
     <div className="space-y-5">
-      {/* Smartphone Pairing Banner when opened via QR code */}
-      {(pendingPairCode || (!pairedName && pairCodeInput)) && (
-        <form
-          onSubmit={handlePairSubmit}
-          className="rounded-lg border border-blue-500/40 bg-blue-950/20 p-4 flex flex-col sm:flex-row sm:items-end gap-3"
-        >
-          <div className="flex items-start gap-3 flex-1">
-            <Smartphone className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
-            <div className="space-y-2 flex-1">
-              <p className="text-sm font-medium text-white">Pair this smartphone with aiSCAN server</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  value={pairCodeInput}
-                  onChange={(e) => setPairCodeInput(e.target.value.toUpperCase())}
-                  placeholder="6-char pairing code"
-                  className="px-3 py-2 rounded-md bg-[#0D1117] border border-[#2C3648] text-sm font-mono text-white"
-                  required
-                />
-                <input
-                  value={deviceNameInput}
-                  onChange={(e) => setDeviceNameInput(e.target.value)}
-                  placeholder="Device name (e.g. Pixel 9)"
-                  className="px-3 py-2 rounded-md bg-[#0D1117] border border-[#2C3648] text-sm text-white"
-                  required
-                />
-              </div>
-              {pairError && <p className="text-xs text-red-400">{pairError}</p>}
-            </div>
-          </div>
-          <button
-            type="submit"
-            disabled={pairBusy}
-            className="min-h-[44px] px-4 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium whitespace-nowrap disabled:opacity-50"
-          >
-            {pairBusy ? 'Pairing…' : 'Connect Device'}
-          </button>
-        </form>
-      )}
-
-      {pairedName && (
-        <div className="text-xs text-emerald-400 flex items-center gap-2">
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>Connected as {pairedName}</span>
-        </div>
-      )}
-
       {/* Hidden shared file input */}
       <input
         ref={fileInputRef}
@@ -572,290 +565,431 @@ export function ScannerView({
         }}
       />
 
-      {/* Main Layout: Full-width clean viewfinder until captures exist */}
-      <div className={`grid gap-6 items-start ${uploads.length > 0 || lastCapture ? 'lg:grid-cols-12' : ''}`}>
-        {/* Camera Viewport */}
-        <section
-          className={`rounded-xl border border-[#232B3A] bg-[#0B0F15] overflow-hidden ${
-            uploads.length > 0 || lastCapture ? 'lg:col-span-8' : 'max-w-4xl w-full mx-auto'
-          }`}
-        >
-          <div className="relative aspect-[4/3] sm:aspect-[16/10] bg-black flex items-center justify-center overflow-hidden">
+      {/* Full-Screen Distraction-Free Camera Overlay when Active */}
+      {cameraActive && (
+        <div className="fixed inset-0 z-50 bg-black flex flex-col select-none">
+          {/* Live Edge-to-Edge Video Preview (aspect-ratio preserved, never squished) */}
+          <div className="relative flex-1 overflow-hidden bg-black">
             <video
               ref={videoRef}
               playsInline
               muted
-              className={`w-full h-full object-fill ${cameraActive ? 'block' : 'hidden'}`}
+              autoPlay
+              className="w-full h-full object-cover"
               style={{ transform: `rotate(${rotationDeg}deg)` }}
             />
 
-            {/* Shutter Flash Feedback */}
+            {/* Shutter Flash */}
             {flashActive && (
-              <div className="pointer-events-none absolute inset-0 bg-white/35 transition-opacity" />
+              <div className="pointer-events-none absolute inset-0 bg-white/45 transition-opacity" />
             )}
 
-            {/* Live 4-Corner Perspective Quad SVG Overlay */}
-            {cameraActive && (
-              <div className="pointer-events-none absolute inset-0">
-                <svg
-                  className="w-full h-full"
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                >
-                  {detectedBounds && (
-                    <>
-                      <polygon
-                        points={quadPointsStr}
-                        fill={
-                          detectedBounds.found
-                            ? stabilityPct >= 50
-                              ? 'rgba(52, 211, 153, 0.12)'
-                              : 'rgba(59, 130, 246, 0.08)'
-                            : 'none'
-                        }
-                        stroke={overlayStrokeColor}
-                        strokeWidth="0.65"
-                        strokeDasharray={detectedBounds.found ? undefined : '2 1.5'}
-                      />
-                      {detectedBounds.found &&
-                        detectedBounds.corners.map((pt, idx) => (
-                          <circle
-                            key={idx}
-                            cx={pt.x * 100}
-                            cy={pt.y * 100}
-                            r="1.15"
-                            fill={overlayStrokeColor}
-                          />
-                        ))}
-                    </>
-                  )}
-                </svg>
+            {/* Gentle Top Gradient Scrim */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/65 to-transparent" />
 
-                {/* Live Stability Meter */}
-                {stabilityPct > 0 && (
-                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-52 space-y-1">
-                    <div className="h-1.5 rounded-full bg-black/70 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-400 transition-all duration-150"
-                        style={{ width: `${stabilityPct}%` }}
+            {/* Minimal Top Bar */}
+            <div
+              className="absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-4"
+              style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}
+            >
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/50 backdrop-blur-md text-xs font-medium text-white">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    paused ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                />
+                <span>{paused ? 'Manual' : 'Auto'}</span>
+                {queuedCount > 0 && (
+                  <span className="font-mono tabular-nums text-white/75">· {queuedCount}</span>
+                )}
+              </div>
+
+              <button
+                onClick={stopCamera}
+                className="w-10 h-10 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md text-white flex items-center justify-center transition-colors"
+                aria-label="Close camera"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Brief Auto-Dismissing Identified Card Toast */}
+            {visibleToast && (
+              <div
+                className="absolute inset-x-4 flex justify-center z-20 pointer-events-none"
+                style={{ top: 'max(4.5rem, calc(env(safe-area-inset-top) + 3.5rem))' }}
+              >
+                {visibleToast.kind === 'identified' && visibleToast.card ? (
+                  <div className="w-full max-w-sm rounded-2xl border border-emerald-400/35 bg-[#0D1117]/90 backdrop-blur-lg p-2.5 shadow-2xl flex items-center gap-3">
+                    {visibleToast.card.frontImageUrl && (
+                      <img
+                        src={visibleToast.card.frontImageUrl}
+                        alt={visibleToast.card.player}
+                        className="w-10 h-14 rounded-lg object-cover border border-white/15 shrink-0"
                       />
+                    )}
+                    <div className="min-w-0 flex-1 text-left">
+                      <p className="text-xs font-semibold text-white truncate">
+                        {visibleToast.card.player}
+                        {visibleToast.card.cardNumber ? ` #${visibleToast.card.cardNumber}` : ''}
+                      </p>
+                      <p className="text-[11px] text-[#CBD5E1] truncate mt-0.5">
+                        {[
+                          visibleToast.card.year,
+                          [visibleToast.card.manufacturer, visibleToast.card.setName]
+                            .filter(Boolean)
+                            .join(' '),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'Identified'}
+                      </p>
+                      <p className="text-[11px] truncate mt-0.5 flex items-center gap-1.5">
+                        <span
+                          className={
+                            visibleToast.card.parallel
+                              ? 'text-blue-400 font-medium'
+                              : 'text-[#8B98AB]'
+                          }
+                        >
+                          {visibleToast.card.parallel ||
+                            (visibleToast.card.refractor
+                              ? 'Refractor'
+                              : visibleToast.card.insertCard
+                                ? 'Insert'
+                                : 'Base')}
+                        </span>
+                        {visibleToast.card.serialNumber && (
+                          <span className="font-mono text-amber-400">
+                            {visibleToast.card.serialNumber}
+                          </span>
+                        )}
+                      </p>
                     </div>
-                    <p className="text-center text-[11px] font-mono text-emerald-300 drop-shadow">
-                      Stability {stabilityPct}%
-                    </p>
+                  </div>
+                ) : (
+                  <div className="px-3.5 py-2 rounded-xl border border-red-400/35 bg-[#1B0E11]/90 backdrop-blur-lg text-xs text-red-200 shadow-xl">
+                    {visibleToast.message || 'Could not read card — check Host'}
                   </div>
                 )}
               </div>
             )}
 
-            {!cameraActive && (
-              <div className="flex flex-col items-center justify-center text-center px-6 py-12 max-w-sm space-y-5">
-                <div className="w-12 h-12 rounded-full bg-[#141923] border border-[#232B3A] flex items-center justify-center">
-                  <Camera className="w-5 h-5 text-[#94A3B8]" />
+            {/* Clean Center Card Corner-Bracket Guide */}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-8 pb-16 pt-16">
+              <div className="relative w-full max-w-[300px] sm:max-w-[340px] aspect-[2.5/3.5]">
+                <span
+                  className={`absolute top-0 left-0 w-9 h-9 border-t-[3px] border-l-[3px] rounded-tl-xl transition-colors ${bracketColor}`}
+                />
+                <span
+                  className={`absolute top-0 right-0 w-9 h-9 border-t-[3px] border-r-[3px] rounded-tr-xl transition-colors ${bracketColor}`}
+                />
+                <span
+                  className={`absolute bottom-0 left-0 w-9 h-9 border-b-[3px] border-l-[3px] rounded-bl-xl transition-colors ${bracketColor}`}
+                />
+                <span
+                  className={`absolute bottom-0 right-0 w-9 h-9 border-b-[3px] border-r-[3px] rounded-br-xl transition-colors ${bracketColor}`}
+                />
+              </div>
+            </div>
+
+            {/* Floating Right-Edge Minimal Controls */}
+            <div className="absolute right-3.5 bottom-24 flex flex-col gap-3">
+              <button
+                onClick={() => setPaused((p) => !p)}
+                className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md text-white flex items-center justify-center transition-colors"
+                aria-label={paused ? 'Resume auto scan' : 'Pause auto scan'}
+              >
+                {paused ? <Play className="w-4 h-4 ml-0.5" /> : <Pause className="w-4 h-4" />}
+              </button>
+
+              {torchSupported && (
+                <button
+                  onClick={() => void toggleTorch()}
+                  className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
+                    torchOn
+                      ? 'bg-amber-400 text-black'
+                      : 'bg-black/55 hover:bg-black/75 text-white'
+                  }`}
+                  aria-label="Toggle flash"
+                >
+                  {torchOn ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
+                </button>
+              )}
+
+              <button
+                onClick={() => setSoundEnabled((s) => !s)}
+                className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
+                  soundEnabled
+                    ? 'bg-black/55 hover:bg-black/75 text-white'
+                    : 'bg-black/55 text-white/45'
+                }`}
+                aria-label={soundEnabled ? 'Mute shutter chime' : 'Enable shutter chime'}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+
+              <button
+                onClick={() => setShowOptions((v) => !v)}
+                className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
+                  showOptions
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-black/55 hover:bg-black/75 text-white'
+                }`}
+                aria-label="Scanner options"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Subtle Floating Status Pill + Thin Stability Progress Line */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-5 flex flex-col items-center gap-2 px-6">
+              <div className="px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-xs font-medium text-white">
+                {shortStatus}
+              </div>
+              {stabilityPct > 0 && (
+                <div className="w-36 h-1 rounded-full bg-white/25 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-150"
+                    style={{ width: `${stabilityPct}%` }}
+                  />
                 </div>
-                <div className="space-y-1.5">
-                  <h3 className="font-display text-lg font-semibold text-white">
-                    {cameraError ? 'Camera Unavailable' : 'Live Card Scanner'}
-                  </h3>
-                  <p className="text-sm text-[#8B98AB]">
-                    {cameraError
-                      ? cameraError
-                      : 'Place a card flat on a neutral mat to capture automatically.'}
-                  </p>
+              )}
+            </div>
+
+            {/* Sleek Pop-Up Options Drawer inside camera */}
+            {showOptions && (
+              <div className="absolute inset-x-4 bottom-20 z-10 rounded-2xl border border-white/15 bg-[#10151E]/95 backdrop-blur-lg p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">Camera Options</span>
+                  <button
+                    onClick={() => setShowOptions(false)}
+                    className="text-white/60 hover:text-white"
+                    aria-label="Close options"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <div className="flex flex-wrap items-center justify-center gap-3">
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="flex flex-col gap-1 text-[#94A3B8]">
+                    <span>Camera</span>
+                    <select
+                      value={selectedDeviceId}
+                      onChange={(e) => {
+                        setSelectedDeviceId(e.target.value);
+                        if (cameraActive) void startCamera(e.target.value);
+                      }}
+                      className="px-2.5 py-2 rounded-lg bg-[#0D1117] border border-[#232B3A] text-white text-xs"
+                    >
+                      <option value="">Default rear camera</option>
+                      {devices.map((d, idx) => (
+                        <option key={d.deviceId || idx} value={d.deviceId}>
+                          {d.label || `Camera ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-[#94A3B8]">
+                    <span>Correction</span>
+                    <select
+                      value={framingMode}
+                      onChange={(e) => setFramingMode(e.target.value as CaptureFramingMode)}
+                      className="px-2.5 py-2 rounded-lg bg-[#0D1117] border border-[#232B3A] text-white text-xs"
+                    >
+                      <option value="warp">Perspective Warp</option>
+                      <option value="crop">Auto Crop</option>
+                      <option value="full">Full Frame</option>
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-[#94A3B8]">
+                    <span>Cooldown ({(cooldownMs / 1000).toFixed(1)}s)</span>
+                    <input
+                      type="range"
+                      min={1000}
+                      max={6000}
+                      step={200}
+                      value={cooldownMs}
+                      onChange={(e) => setCooldownMs(Number(e.target.value))}
+                      className="accent-blue-500 mt-2"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-white/10">
                   <button
-                    onClick={() => void startCamera()}
-                    className="min-h-[44px] px-5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium flex items-center gap-2 transition-colors"
+                    onClick={() => setRotationDeg((r) => (r + 90) % 360)}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white flex items-center gap-1.5"
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>Start Camera</span>
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Rotate ({rotationDeg}°)</span>
                   </button>
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="min-h-[44px] px-5 rounded-md border border-[#2C3648] bg-[#141923] hover:bg-[#1A2130] text-[#E2E8F0] text-sm font-medium flex items-center gap-2 transition-colors"
-                  >
-                    <Upload className="w-4 h-4" />
-                    <span>Upload Photos</span>
-                  </button>
+                  {failedCount > 0 && (
+                    <button
+                      onClick={() => {
+                        uploads
+                          .filter((u) => u.status === 'failed')
+                          .forEach((u) => void uploadScanItem(u, true));
+                      }}
+                      className="text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry {failedCount} failed</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
           </div>
 
-          {/* Live Measured Vision Readout Bar */}
-          {cameraActive && detectedBounds && (
-            <div className="px-4 py-2 border-t border-[#1E2634] bg-[#10151E] grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
-              <div>
-                <span className="text-[#64748B]">Bounds: </span>
-                <span className={detectedBounds.found ? 'text-emerald-400' : 'text-[#94A3B8]'}>
-                  {detectedBounds.found ? 'Locked' : 'Searching'}
-                </span>
-              </div>
-              <div>
-                <span className="text-[#64748B]">Focus: </span>
-                <span className={detectedBounds.sharpness >= 18 ? 'text-white' : 'text-amber-400'}>
-                  {detectedBounds.sharpness}%
-                </span>
-              </div>
-              <div>
-                <span className="text-[#64748B]">Tilt: </span>
-                <span className="text-[#CBD5E1]">{detectedBounds.skewDeg}°</span>
-              </div>
-              <div className="text-right">
-                <span className="text-[#64748B]">Quad: </span>
-                <span className="text-[#CBD5E1]">
-                  {Math.round(detectedBounds.perspectiveConfidence * 100)}%
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Scanner Status & Primary Thumb Controls */}
-          <div className="p-4 border-t border-[#232B3A] bg-[#141923] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm font-medium text-[#E2E8F0] flex items-center gap-2">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    cameraActive && !paused ? 'bg-emerald-500' : 'bg-[#64748B]'
-                  }`}
-                />
-                <span>{scanStatusLabel}</span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                {cameraActive && (
-                  <>
-                    <button
-                      onClick={() => setPaused((p) => !p)}
-                      className="min-h-[44px] px-3.5 rounded-md border border-[#2C3648] bg-[#1A2130] hover:bg-[#222B3D] text-xs font-medium text-white flex items-center gap-1.5"
-                    >
-                      {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                      <span>{paused ? 'Resume' : 'Pause'}</span>
-                    </button>
-
-                    <button
-                      onClick={() => void performCapture(true)}
-                      className="min-h-[44px] px-5 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5"
-                    >
-                      <Camera className="w-4 h-4" />
-                      <span>Capture Now</span>
-                    </button>
-
-                    <button
-                      onClick={() => setSoundEnabled((s) => !s)}
-                      className={`min-h-[44px] min-w-[44px] rounded-md border flex items-center justify-center ${
-                        soundEnabled
-                          ? 'border-blue-500/40 bg-blue-500/10 text-blue-300'
-                          : 'border-[#2C3648] bg-[#1A2130] text-[#8B98AB]'
-                      }`}
-                      aria-label={soundEnabled ? 'Mute shutter chime' : 'Enable shutter chime'}
-                    >
-                      {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                    </button>
-
-                    {torchSupported && (
-                      <button
-                        onClick={() => void toggleTorch()}
-                        className={`min-h-[44px] min-w-[44px] rounded-md border flex items-center justify-center ${
-                          torchOn
-                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                            : 'border-[#2C3648] bg-[#1A2130] text-[#CBD5E1]'
-                        }`}
-                        aria-label="Toggle flash"
-                      >
-                        {torchOn ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => setRotationDeg((r) => (r + 90) % 360)}
-                      className="min-h-[44px] min-w-[44px] rounded-md border border-[#2C3648] bg-[#1A2130] text-[#CBD5E1] flex items-center justify-center"
-                      aria-label="Rotate camera 90 degrees"
-                    >
-                      <RotateCw className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      onClick={stopCamera}
-                      className="min-h-[44px] px-3 rounded-md border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-medium flex items-center gap-1.5"
-                    >
-                      <CameraOff className="w-3.5 h-3.5" />
-                      <span>Stop</span>
-                    </button>
-                  </>
-                )}
-
+          {/* Pure Black Minimal Shutter Dock */}
+          <div
+            className="bg-black px-6 pt-4 pb-6 flex items-center justify-between shrink-0"
+            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+          >
+            {/* Left: Last Capture Thumbnail OR Gallery Upload */}
+            <div className="w-16 flex items-center justify-start">
+              {lastCapture ? (
                 <button
-                  onClick={() => setShowOptions((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                    showOptions
-                      ? 'border-blue-500/50 bg-blue-500/10 text-blue-300'
-                      : 'border-[#232B3A] bg-[#0D1117] hover:bg-[#1A2130] text-[#94A3B8] hover:text-white'
-                  }`}
+                  onClick={() => {
+                    stopCamera();
+                    onNavigate('dashboard');
+                  }}
+                  className="relative w-12 h-12 rounded-xl overflow-hidden border border-white/25 bg-[#141923]"
+                  aria-label="View captured cards on Host"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Options</span>
-                </button>
-
-                <button
-                  onClick={() => onNavigate('queue')}
-                  className="min-h-[40px] px-2.5 text-xs font-medium text-[#8B98AB] hover:text-white transition-colors"
-                >
-                  Queue
-                </button>
-              </div>
-            </div>
-
-            {/* Collapsible Scanner Configuration Row */}
-            {showOptions && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#1E2634] text-xs">
-                <label className="flex flex-col gap-1 text-[#8B98AB]">
-                  <span>Camera</span>
-                  <select
-                    value={selectedDeviceId}
-                    onChange={(e) => {
-                      setSelectedDeviceId(e.target.value);
-                      if (cameraActive) void startCamera(e.target.value);
-                    }}
-                    className="px-2.5 py-2 rounded bg-[#0D1117] border border-[#232B3A] text-white text-xs"
-                  >
-                    <option value="">Default rear camera</option>
-                    {devices.map((d, idx) => (
-                      <option key={d.deviceId || idx} value={d.deviceId}>
-                        {d.label || `Camera ${idx + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1 text-[#8B98AB]">
-                  <span>Framing &amp; Correction</span>
-                  <select
-                    value={framingMode}
-                    onChange={(e) => setFramingMode(e.target.value as CaptureFramingMode)}
-                    className="px-2.5 py-2 rounded bg-[#0D1117] border border-[#232B3A] text-white text-xs"
-                  >
-                    <option value="warp">Perspective Warp (4-corner)</option>
-                    <option value="crop">Auto Bounding Crop</option>
-                    <option value="full">Full Frame</option>
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1 text-[#8B98AB]">
-                  <span>Capture cooldown ({(cooldownMs / 1000).toFixed(1)}s)</span>
-                  <input
-                    type="range"
-                    min={1000}
-                    max={6000}
-                    step={200}
-                    value={cooldownMs}
-                    onChange={(e) => setCooldownMs(Number(e.target.value))}
-                    className="accent-blue-500 mt-2"
+                  <img
+                    src={lastCapture.dataUrl}
+                    alt="Last capture"
+                    className="w-full h-full object-cover"
                   />
-                </label>
+                  {queuedCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 text-[10px] font-mono font-bold text-white flex items-center justify-center">
+                      {queuedCount}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-12 h-12 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+                  aria-label="Upload photos"
+                >
+                  <ImageIcon className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {/* Center: Native White Circular Shutter Button */}
+            <button
+              onClick={() => void performCapture(true)}
+              className="w-[74px] h-[74px] rounded-full border-[4px] border-white p-1 flex items-center justify-center active:scale-95 transition-transform"
+              aria-label="Capture card"
+            >
+              <span className="w-full h-full rounded-full bg-white block" />
+            </button>
+
+            {/* Right: Done -> Open Live Host */}
+            <div className="w-16 flex items-center justify-end">
+              <button
+                onClick={() => {
+                  stopCamera();
+                  onNavigate('dashboard');
+                }}
+                className="w-12 h-12 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+                aria-label="Finish and view Live Host"
+              >
+                <ArrowRight className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Idle Screen (Before Camera Opens) */}
+      {(pendingPairCode || (!pairedName && pairCodeInput)) && (
+        <form
+          onSubmit={handlePairSubmit}
+          className="max-w-xl mx-auto rounded-xl border border-blue-500/30 bg-blue-950/20 p-4 flex flex-col sm:flex-row sm:items-end gap-3"
+        >
+          <div className="flex items-start gap-3 flex-1 min-w-0">
+            <Smartphone className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+            <div className="space-y-2 flex-1 min-w-0">
+              <p className="text-sm font-medium text-white">Pair this phone</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  value={pairCodeInput}
+                  onChange={(e) => setPairCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Pairing code"
+                  className="px-3 py-2 rounded-md bg-[#0D1117] border border-[#2C3648] text-sm font-mono text-white"
+                  required
+                />
+                <input
+                  value={deviceNameInput}
+                  onChange={(e) => setDeviceNameInput(e.target.value)}
+                  placeholder="Phone name"
+                  className="px-3 py-2 rounded-md bg-[#0D1117] border border-[#2C3648] text-sm text-white"
+                  required
+                />
               </div>
-            )}
+              {pairError && <p className="text-xs text-red-400">{pairError}</p>}
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={pairBusy}
+            className="min-h-[44px] px-4 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium whitespace-nowrap disabled:opacity-50"
+          >
+            {pairBusy ? 'Pairing…' : 'Pair'}
+          </button>
+        </form>
+      )}
+
+      {pairedName && (
+        <div className="max-w-xl mx-auto text-xs text-emerald-400 flex items-center justify-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Connected as {pairedName}</span>
+        </div>
+      )}
+
+      <div className={`grid gap-6 items-start ${uploads.length > 0 || lastCapture ? 'lg:grid-cols-12' : ''}`}>
+        {/* Clean Idle Launch Panel */}
+        <section
+          className={`rounded-2xl border border-[#232B3A] bg-[#0B0F15] overflow-hidden ${
+            uploads.length > 0 || lastCapture ? 'lg:col-span-8' : 'max-w-xl w-full mx-auto'
+          }`}
+        >
+          <div className="px-6 py-16 flex flex-col items-center justify-center text-center space-y-5">
+            <div className="w-14 h-14 rounded-full bg-[#141923] border border-[#232B3A] flex items-center justify-center">
+              <Camera className="w-6 h-6 text-[#94A3B8]" />
+            </div>
+            <div className="space-y-1.5 max-w-xs">
+              <h3 className="font-display text-xl font-semibold text-white">
+                {cameraError ? 'Camera Unavailable' : 'Ready to Scan'}
+              </h3>
+              <p className="text-sm text-[#8B98AB]">
+                {cameraError
+                  ? cameraError
+                  : 'Full-screen camera with automatic card capture.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                onClick={() => void startCamera()}
+                className="min-h-[46px] px-6 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium flex items-center gap-2 transition-colors"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Start Camera</span>
+              </button>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[46px] px-5 rounded-full border border-[#2C3648] bg-[#141923] hover:bg-[#1A2130] text-[#E2E8F0] text-sm font-medium flex items-center gap-2 transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload</span>
+              </button>
+            </div>
           </div>
         </section>
 

@@ -1,22 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { AnalyticsView } from './components/AnalyticsView';
 import { CardModal } from './components/CardModal';
-import { DashboardView } from './components/DashboardView';
-import { DuplicatesView } from './components/DuplicatesView';
-import { ExportsBackupView } from './components/ExportsBackupView';
-import { InventoryView } from './components/InventoryView';
 import { Layout } from './components/Layout';
+import { LiveHostView } from './components/LiveHostView';
 import { NetworkManagerView } from './components/NetworkManagerView';
-import { ReviewCenterView } from './components/ReviewCenterView';
-import { ScanQueueView } from './components/ScanQueueView';
-import { ScannerView } from './components/ScannerView';
-import { SettingsView } from './components/SettingsView';
-import { SortingCenterView } from './components/SortingCenterView';
-import { ValuationView } from './components/ValuationView';
+import { ScannerView, type ScannerToastEvent } from './components/ScannerView';
 import { apiFetch } from './lib/api';
 import type {
-  DashboardSummary,
+  CardRecord,
   NavTab,
   QueueStatus,
   ScanRecord,
@@ -29,8 +20,8 @@ export default function App() {
   const [pendingPairCode, setPendingPairCode] = useState<string | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
 
-  const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
-  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [cards, setCards] = useState<CardRecord[]>([]);
   const [scans, setScans] = useState<ScanRecord[]>([]);
   const [boxes, setBoxes] = useState<StorageBox[]>([]);
   const [queueStatus, setQueueStatus] = useState<QueueStatus>({
@@ -43,8 +34,8 @@ export default function App() {
   });
   const [activeScanners, setActiveScanners] = useState<ScannerTelemetry[]>([]);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [scannerToast, setScannerToast] = useState<ScannerToastEvent | null>(null);
 
-  const [reviewCardId, setReviewCardId] = useState<string | null>(null);
   const [cardModal, setCardModal] = useState<{ mode: 'create' | 'edit'; cardId?: string } | null>(
     null
   );
@@ -65,19 +56,19 @@ export default function App() {
 
   const refreshCoreData = useCallback(async () => {
     try {
-      const [dash, scanList, boxList, qStatus] = await Promise.all([
-        apiFetch<DashboardSummary>('/api/dashboard'),
+      const [cardList, scanList, boxList, qStatus] = await Promise.all([
+        apiFetch<CardRecord[]>('/api/cards?sort=created_desc'),
         apiFetch<ScanRecord[]>('/api/scans'),
         apiFetch<StorageBox[]>('/api/boxes'),
         apiFetch<QueueStatus>('/api/queue/status'),
       ]);
-      setDashboard(dash);
+      setCards(cardList);
       setScans(scanList);
       setBoxes(boxList);
       setQueueStatus(qStatus);
       setRefreshSignal((s) => s + 1);
     } finally {
-      setDashboardLoading(false);
+      setLoading(false);
     }
   }, []);
 
@@ -116,21 +107,34 @@ export default function App() {
       };
 
       sock.on('scan:created', triggerRefresh);
-      sock.on('scan:updated', triggerRefresh);
       sock.on('scan:deleted', triggerRefresh);
-      sock.on('card:created', triggerRefresh);
       sock.on('card:updated', triggerRefresh);
       sock.on('card:deleted', triggerRefresh);
-      sock.on('box:updated', triggerRefresh);
       sock.on('device:updated', triggerRefresh);
+
+      sock.on('card:created', (card: CardRecord) => {
+        if (card && card.player) {
+          setScannerToast({ nonce: Date.now(), kind: 'identified', card });
+        }
+        triggerRefresh();
+      });
+
+      sock.on('scan:updated', (payload: { scanStatus?: string; errorMessage?: string }) => {
+        if (payload?.scanStatus === 'failed') {
+          setScannerToast({
+            nonce: Date.now(),
+            kind: 'failed',
+            message: 'Could not read card — retry on Host',
+          });
+        }
+        triggerRefresh();
+      });
+
       sock.on('queue:status', (qs: QueueStatus) => {
         setQueueStatus(qs);
       });
       sock.on('scanners:snapshot', (list: ScannerTelemetry[]) => {
         setActiveScanners(Array.isArray(list) ? list : []);
-      });
-      sock.on('stats:updated', (totals) => {
-        setDashboard((prev) => (prev ? { ...prev, totals } : prev));
       });
 
       socketRef.current = sock;
@@ -147,31 +151,26 @@ export default function App() {
     };
   }, [connectSocket]);
 
-  const handleOpenReviewCard = (cardId: string) => {
-    setReviewCardId(cardId);
-    setActiveTab('review');
-  };
-
-  const pendingReviewCount = dashboard?.totals.pendingReview ?? 0;
-  const queuedCount =
-    (dashboard?.totals.queuedScans ?? 0) + (dashboard?.totals.processingScans ?? 0);
+  const queuedCount = queueStatus.pendingCount + queueStatus.processingCount;
 
   return (
     <Layout
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       socketConnected={socketConnected}
-      pendingReviewCount={pendingReviewCount}
       queuedCount={queuedCount}
     >
       {activeTab === 'dashboard' && (
-        <DashboardView
-          data={dashboard}
-          loading={dashboardLoading}
+        <LiveHostView
+          cards={cards}
+          scans={scans}
+          queueStatus={queueStatus}
+          activeScanners={activeScanners}
+          socketConnected={socketConnected}
+          loading={loading}
           onRefresh={() => void refreshCoreData()}
           onNavigate={setActiveTab}
-          onSelectCardId={(id) => setCardModal({ mode: 'edit', cardId: id })}
-          onOpenAddModal={() => setCardModal({ mode: 'create' })}
+          onSelectCard={(id) => setCardModal({ mode: 'edit', cardId: id })}
         />
       )}
 
@@ -182,67 +181,12 @@ export default function App() {
           pendingPairCode={pendingPairCode}
           onClearPairCode={() => setPendingPairCode(null)}
           socketConnected={socketConnected}
+          lastToast={scannerToast}
           onEmitScannerStatus={emitScannerStatus}
         />
       )}
 
-      {activeTab === 'queue' && (
-        <ScanQueueView
-          scans={scans}
-          queueStatus={queueStatus}
-          activeScanners={activeScanners}
-          onRefresh={() => void refreshCoreData()}
-          onNavigate={setActiveTab}
-          onOpenReviewCard={handleOpenReviewCard}
-        />
-      )}
-
-      {activeTab === 'review' && (
-        <ReviewCenterView
-          boxes={boxes}
-          initialCardId={reviewCardId}
-          onCardUpdated={() => void refreshCoreData()}
-        />
-      )}
-
-      {activeTab === 'inventory' && (
-        <InventoryView
-          boxes={boxes}
-          onOpenCard={(id) => setCardModal({ mode: 'edit', cardId: id })}
-          onOpenAddModal={() => setCardModal({ mode: 'create' })}
-          refreshSignal={refreshSignal}
-          onMutated={() => void refreshCoreData()}
-        />
-      )}
-
-      {activeTab === 'valuation' && (
-        <ValuationView
-          refreshSignal={refreshSignal}
-          onMutated={() => void refreshCoreData()}
-        />
-      )}
-
-      {activeTab === 'sorting' && (
-        <SortingCenterView
-          boxes={boxes}
-          onRefresh={() => void refreshCoreData()}
-        />
-      )}
-
-      {activeTab === 'duplicates' && (
-        <DuplicatesView
-          refreshSignal={refreshSignal}
-          onMutated={() => void refreshCoreData()}
-        />
-      )}
-
-      {activeTab === 'exports' && <ExportsBackupView />}
-
-      {activeTab === 'analytics' && <AnalyticsView refreshSignal={refreshSignal} />}
-
       {activeTab === 'network' && <NetworkManagerView refreshSignal={refreshSignal} />}
-
-      {activeTab === 'settings' && <SettingsView />}
 
       {cardModal && (
         <CardModal
